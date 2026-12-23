@@ -95,24 +95,47 @@ export function linuxLockKey(file: { dev: bigint; ino: bigint }): string {
  * there (lsof). Windows can read neither: null, except for an explicit display lookup (`displayPid`),
  * which gets the lock files unverified (windowsThreadLocks).
  */
-export async function heldThreadIds(home: string, displayPid?: number): Promise<Map<string, HeldThread> | null> {
+const WINDOWS_HELD_THREADS_TTL_MS = 2_000;
+const windowsHeldThreadsCache = new Map<string, { at: number; listing: string; held: Map<string, HeldThread> }>();
+
+export function resetWindowsHeldThreadsCacheForTest(): void {
+  windowsHeldThreadsCache.clear();
+}
+
+export async function heldThreadIds(home: string, displayPid?: number, fresh = false): Promise<Map<string, HeldThread> | null> {
   if (process.platform !== "linux" && process.platform !== "darwin" && process.platform !== "win32") return null;
   let folder: string;
   try { folder = realpathSync(join(home, "thread-writer-locks")); } catch { return new Map(); }
   if (process.platform === "win32") {
     if (displayPid !== undefined) return windowsThreadLocks(folder);
-    const ids: string[] = [];
+    const entries: { id: string; key: string }[] = [];
     for (const name of readdirSync(folder)) {
       const id = WRITER_LOCK.exec(name)?.[1]?.toLowerCase();
-      if (id !== undefined) ids.push(id);
+      if (id === undefined) continue;
+      let ctime = -1;
+      try { ctime = lstatSync(join(folder, name)).ctimeMs; } catch {}
+      entries.push({ id, key: `${id}:${ctime}` });
     }
-    if (ids.length > HELD_THREAD_LIMIT * 2) return null;
+    if (entries.length > HELD_THREAD_LIMIT * 2) return null;
+    const listing = entries.map((entry) => entry.key).sort().join(",");
+    const cached = !fresh ? windowsHeldThreadsCache.get(folder) : undefined;
+    const now = Date.now();
+    if (cached && cached.listing === listing && now - cached.at < WINDOWS_HELD_THREADS_TTL_MS) {
+      return new Map(cached.held);
+    }
+    let tableCache: Promise<ProcessRow[]> | undefined;
+    const sharedTable = () => (tableCache ??= recentProcessTable());
     const held = new Map<string, HeldThread>();
-    for (const id of ids) {
-      const status = await windowsThreadHolderStatus(home, id);
-      if (status.kind === "unverified") return null;
+    for (const { id } of entries) {
+      const status = await windowsThreadHolderStatus(home, id, sharedTable);
+      if (status.kind === "unverified") {
+        windowsHeldThreadsCache.delete(folder);
+        return null;
+      }
       if (status.kind === "holder") held.set(id, status.thread);
     }
+    windowsHeldThreadsCache.set(folder, { at: Date.now(), listing, held: new Map(held) });
+    if (windowsHeldThreadsCache.size > 32) windowsHeldThreadsCache.delete(windowsHeldThreadsCache.keys().next().value!);
     return held;
   }
   const held = new Map<string, HeldThread>();

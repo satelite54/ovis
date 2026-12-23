@@ -260,11 +260,12 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
   // Codex 0.179+ bulletless 2-space indented replies are paired with their preceding prompt and
   // verified against the candidate's own user+assistant turn pair so quoted replies in a prompt
   // or clipped indented lines can never match another conversation.
-  const indentedPairs: { prompt: string; promptFirstLine: string; text: string; display: string; stripped: string; withRemainder: string | null }[] = [];
+  const indentedPairs: { prompt: string; promptFirstLine: string; atTop: boolean; text: string; display: string; stripped: string; withRemainder: string | null }[] = [];
   if (rawParts !== null) {
     let lastPrompt: string | null = null;
     let lastPromptFirstLine: string | null = null;
     let lastPromptRemainder: string | null = null;
+    let lastPromptAtTop = false;
     for (let i = 0; i < rawParts.length; i++) {
       const part = rawParts[i]!;
       if (part.prompt) {
@@ -274,10 +275,12 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
           lastPromptFirstLine = promptKey(lines[0] ?? "");
           const rem = lines.slice(1).map((line) => line.replace(/^ {2}/, "")).join("\n").trim();
           lastPromptRemainder = rem || null;
+          lastPromptAtTop = i === 0;
         } else {
           lastPrompt = null;
           lastPromptFirstLine = null;
           lastPromptRemainder = null;
+          lastPromptAtTop = false;
         }
       } else if (part.indentedReply && lastPrompt !== null && lastPrompt !== "" && lastPromptFirstLine !== null) {
         // Require a subsequent prompt/composer mark so an in-progress multi-paragraph draft
@@ -287,7 +290,7 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
         const body = part.text.split(/\n\u2500/)[0]!;
         const stripped = body.split("\n").map((line) => line.replace(/^ {2}/, "")).join("\n").trim();
         const withRemainder = lastPromptRemainder ? `${lastPromptRemainder}\n\n${stripped}` : null;
-        indentedPairs.push({ prompt: lastPrompt, promptFirstLine: lastPromptFirstLine, text: body, display: normalizeDisplay(body), stripped, withRemainder });
+        indentedPairs.push({ prompt: lastPrompt, promptFirstLine: lastPromptFirstLine, atTop: lastPromptAtTop, text: body, display: normalizeDisplay(body), stripped, withRemainder });
       }
     }
   }
@@ -338,13 +341,12 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
             if (found === null) continue;
             if (indentedPairs.some((pair) => {
               const fullPrompt = pair.prompt === asked;
-              const stickyPrompt = !fullPrompt && pair.promptFirstLine === asked;
+              const stickyPrompt = !fullPrompt && pair.atTop && pair.promptFirstLine === asked && pair.withRemainder !== null;
               if (!fullPrompt && !stickyPrompt) return false;
-              const shownText = stickyPrompt && pair.withRemainder ? pair.withRemainder : pair.stripped;
+              const shownText = stickyPrompt ? pair.withRemainder! : pair.stripped;
               if (!normalizeDisplay(shownText).includes(found.anchor)) return false;
-              return found.whole.test(markedDisplay(shownText))
-                || completedAnswerMatches(part.text, shownText, "web", false)
-                || completedAnswerMatches(part.text, shownText, "web", true);
+              if (found.whole.test(markedDisplay(shownText)) || completedAnswerMatches(part.text, shownText, "web", false)) return true;
+              return stickyPrompt && completedAnswerMatches(part.text, shownText, "web", true);
             })) {
               anchors.push(found);
             }
@@ -513,8 +515,8 @@ interface LoadedThread {
  * misses an earlier rollout it continues, or when more than 32 are loaded: one left out, or what it
  * said, could be the one a pane shows, and another would then win by elimination.
  */
-export async function loadedRollouts(home: string, mode?: "display"): Promise<Map<string, LoadedThread> | null> {
-  const ids = await heldThreadIds(home);
+export async function loadedRollouts(home: string, mode?: "display", fresh = false): Promise<Map<string, LoadedThread> | null> {
+  const ids = await heldThreadIds(home, undefined, fresh);
   if (ids === null || ids.size > HELD_THREAD_LIMIT) return null;
   const loaded = new Map<string, LoadedThread>();
   if (ids.size === 0) return loaded;
@@ -990,12 +992,30 @@ function answerKept<Found>(kind: string, paneId: string, weighed: string, weigh:
  * order, the screen again and then the loaded threads again: a thread loaded before that last screen read is
  * then among them.
  */
+function withoutSpinnerTimer(text: string): string {
+  // Normalize elapsed-time ticks ONLY on Codex's active status line immediately above the composer
+  // so reply/prompt body text containing similar timer strings is never altered.
+  const lines = text.split("\n");
+  let composer = -1;
+  for (let at = lines.length - 1; at >= 0; at--) {
+    if (/^[\u203a\u00bb]/.test(lines[at]!)) { composer = at; break; }
+  }
+  if (composer <= 0) return text;
+  const start = Math.max(0, composer - 4);
+  for (let i = start; i < composer; i++) {
+    if (/^[\u2022\u25e6\u2800-\u28ff]\s+\S.*\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*\u2022\s*esc to interrupt\s*\)\s*$/i.test(lines[i]!)) {
+      lines[i] = lines[i]!.replace(/\(\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*\u2022\s*esc to interrupt\s*\)/i, "(esc to interrupt)");
+    }
+  }
+  return lines.join("\n");
+}
+
 async function stillAsWeighed(paneId: string, processes: string, screen: string, home: string, known: ReadonlySet<string>, required?: string,
   view: (text: string) => string = (text) => text): Promise<boolean> {
   try {
     const [now, running] = await Promise.all([paneRead({ paneId, source: "recent", lines: 400, stripAnsi: true }), codexProcessesOf(paneId)]);
-    if (running.key !== processes || shownScreen(view(now.text)) !== shownScreen(screen)) return false;
-    const threads = await loadedRollouts(home);
+    if (running.key !== processes || shownScreen(withoutSpinnerTimer(view(now.text))) !== shownScreen(withoutSpinnerTimer(screen))) return false;
+    const threads = await loadedRollouts(home, undefined, true);
     return threads !== null && (required === undefined || threads.has(required)) && [...threads.keys()].every((path) => known.has(path));
   } catch { return false; }
 }

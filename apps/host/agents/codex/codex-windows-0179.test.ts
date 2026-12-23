@@ -141,6 +141,16 @@ describe("Codex 0.179.0 bulletless reply parsing and Windows matching safety", (
     ].join("\n");
 
     expect(matchCodexTranscript(scrolledScreen, candidates)).toBe("/store/long.jsonl");
+
+    // A non-top multi-line prompt whose first line matches another turn's prompt and quotes only the suffix must NOT match.
+    const midScreenQuote = [
+      "› 이전 질문입니다",
+      "",
+      "• 이전 질문에 대한 짧은 답변입니다",
+      "",
+      scrolledScreen,
+    ].join("\n");
+    expect(matchCodexTranscript(midScreenQuote, candidates)).toBeNull();
   });
 
   it("handles CRLF line endings cleanly", () => {
