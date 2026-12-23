@@ -260,21 +260,34 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
   // Codex 0.179+ bulletless 2-space indented replies are paired with their preceding prompt and
   // verified against the candidate's own user+assistant turn pair so quoted replies in a prompt
   // or clipped indented lines can never match another conversation.
-  const indentedPairs: { prompt: string; text: string; display: string; stripped: string }[] = [];
+  const indentedPairs: { prompt: string; promptFirstLine: string; text: string; display: string; stripped: string; withRemainder: string | null }[] = [];
   if (rawParts !== null) {
     let lastPrompt: string | null = null;
+    let lastPromptFirstLine: string | null = null;
+    let lastPromptRemainder: string | null = null;
     for (let i = 0; i < rawParts.length; i++) {
       const part = rawParts[i]!;
       if (part.prompt) {
-        lastPrompt = part.text.startsWith("\u203a") ? promptKey(part.text) : null;
-      } else if (part.indentedReply && lastPrompt !== null && lastPrompt !== "") {
+        if (part.text.startsWith("\u203a")) {
+          lastPrompt = promptKey(part.text);
+          const lines = part.text.split("\n");
+          lastPromptFirstLine = promptKey(lines[0] ?? "");
+          const rem = lines.slice(1).map((line) => line.replace(/^ {2}/, "")).join("\n").trim();
+          lastPromptRemainder = rem || null;
+        } else {
+          lastPrompt = null;
+          lastPromptFirstLine = null;
+          lastPromptRemainder = null;
+        }
+      } else if (part.indentedReply && lastPrompt !== null && lastPrompt !== "" && lastPromptFirstLine !== null) {
         // Require a subsequent prompt/composer mark so an in-progress multi-paragraph draft
         // in the composer can never be mistaken for a completed bulletless reply.
         const hasNextPrompt = rawParts.slice(i + 1).some((next) => next.prompt && /^[\u203a\u00bb]/.test(next.text));
         if (!hasNextPrompt) continue;
         const body = part.text.split(/\n\u2500/)[0]!;
         const stripped = body.split("\n").map((line) => line.replace(/^ {2}/, "")).join("\n").trim();
-        indentedPairs.push({ prompt: lastPrompt, text: body, display: normalizeDisplay(body), stripped });
+        const withRemainder = lastPromptRemainder ? `${lastPromptRemainder}\n\n${stripped}` : null;
+        indentedPairs.push({ prompt: lastPrompt, promptFirstLine: lastPromptFirstLine, text: body, display: normalizeDisplay(body), stripped, withRemainder });
       }
     }
   }
@@ -323,8 +336,16 @@ export function matchCodexTranscript(screen: string, candidates: { path: string;
             if (part.kind !== "text") continue;
             const found = answerAnchor(part.text);
             if (found === null) continue;
-            if (indentedPairs.some((pair) => pair.prompt === asked && pair.display.includes(found.anchor)
-              && (found.whole.test(markedDisplay(pair.stripped)) || completedAnswerMatches(part.text, pair.stripped)))) {
+            if (indentedPairs.some((pair) => {
+              const fullPrompt = pair.prompt === asked;
+              const stickyPrompt = !fullPrompt && pair.promptFirstLine === asked;
+              if (!fullPrompt && !stickyPrompt) return false;
+              const shownText = stickyPrompt && pair.withRemainder ? pair.withRemainder : pair.stripped;
+              if (!normalizeDisplay(shownText).includes(found.anchor)) return false;
+              return found.whole.test(markedDisplay(shownText))
+                || completedAnswerMatches(part.text, shownText, "web", false)
+                || completedAnswerMatches(part.text, shownText, "web", true);
+            })) {
               anchors.push(found);
             }
           }

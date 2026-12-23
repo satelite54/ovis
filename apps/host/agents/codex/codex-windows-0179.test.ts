@@ -99,6 +99,50 @@ describe("Codex 0.179.0 bulletless reply parsing and Windows matching safety", (
     expect(matchCodexTranscript(unsentDraftWithQueuedNote, candidates)).toBeNull();
   });
 
+  it("matches a long scrolled 0.179.0 reply rendered directly under a sticky prompt header", () => {
+    const longReply = [
+      "앞부분은 화면 위로 스크롤되어 잘려 나간 긴 답변입니다.",
+      "",
+      "## 12월 21일 월요일",
+      "",
+      "**09:00~10:00 | 97577 시스템운영관리**",
+      "```",
+      "전산시스템 일상 점검 및 업무요청 확인",
+      " - ERP, MES, 그룹웨어 운영 상태 및 전산업무요청 확인",
+      "```",
+      "",
+      "**10:00~12:00 | 97579 네트워크관리**",
+      "```",
+      "제품창고 네트워크 구축 공사 현장 대응 및 시공업체 협의",
+      " - BoT 네트워크 장비 입고 확인 및 시리얼 번호 검수 완료",
+      " - 제품창고 네트워크 구축 공사 진행사항 및 현장 작업내역 확인",
+      " - AI 카메라 설치를 위한 네트워크 배선 위치 재선정 및 일정 조율",
+      " - 2027년도 스마트캠퍼스 네트워크 유지보수 계약 기안 검토 완료",
+      "```",
+    ].join("\n");
+    const candidates = [{ path: "/store/long.jsonl", text: makeRollout("월요일 화요일 활동등록 써줘", longReply) }];
+    const scrolledScreen = [
+      "› 월요일 화요일 활동등록 써줘",
+      "  09:00~10:00 | 97577 시스템운영관리",
+      "",
+      "  전산시스템 일상 점검 및 업무요청 확인",
+      "   - ERP, MES, 그룹웨어 운영 상태 및 전산업무요청 확인",
+      "",
+      "  10:00~12:00 | 97579 네트워크관리",
+      "",
+      "  제품창고 네트워크 구축 공사 현장 대응 및 시공업체 협의",
+      "   - BoT 네트워크 장비 입고 확인 및 시리얼 번호 검수 완료",
+      "   - 제품창고 네트워크 구축 공사 진행사항 및 현장 작업내역 확인",
+      "   - AI 카메라 설치를 위한 네트워크 배선 위치 재선정 및 일정 조율",
+      "   - 2027년도 스마트캠퍼스 네트워크 유지보수 계약 기안 검토 완료",
+      "",
+      "────────────────────────────────────────",
+      "› Ask Codex to do anything",
+    ].join("\n");
+
+    expect(matchCodexTranscript(scrolledScreen, candidates)).toBe("/store/long.jsonl");
+  });
+
   it("handles CRLF line endings cleanly", () => {
     const candidates = [{ path: "/store/a.jsonl", text: makeRollout("질문 A", replyA) }];
     const indented = replyA.split("\n").map((l) => (l.trim() ? `  ${l}` : "")).join("\r\n");
